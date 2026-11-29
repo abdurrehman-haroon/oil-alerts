@@ -37,6 +37,13 @@ FEEDS = [
     ("MarketWatch", "https://feeds.content.dowjones.io/public/rss/mw_topstories", "headline", True),
     ("FT", "https://www.ft.com/oil?format=rss", "headline", False),
     ("FXEmpire", "https://www.fxempire.com/api/v1/en/articles/rss/news", "headline", True),
+    ("Energy Connects", "https://www.energyconnects.com/rss", "full", True),  # republishes Bloomberg in full
+    ("Hellenic Shipping News", "https://www.hellenicshippingnews.com/category/oil-energy/feed/", "full", True),
+    ("The National", "https://www.thenationalnews.com/arc/outboundfeeds/rss/category/business/?outputType=xml", "full", True),
+    ("ING Think", "https://think.ing.com/rss/", "full", True),
+    ("World Oil", "https://www.worldoil.com/rss?feed=news", "full", False),
+    ("Bloomberg", "https://news.google.com/rss/search?q=site:bloomberg.com+oil+when:1d&hl=en-US&gl=US&ceid=US:en", "headline", True),
+    ("AP", "https://news.google.com/rss/search?q=site:apnews.com+oil+when:1d&hl=en-US&gl=US&ceid=US:en", "headline", True),
 ]
 
 # Feeds that block the cloud server (HTTP 403) → domain to search on Google News instead.
@@ -137,7 +144,7 @@ def prices():
 # Paragraphs that are not article text: author bios, site navigation, subscription teasers.
 BIO_RE = re.compile(r"^(?:[A-Z][\w.'-]+ ){1,3}[A-Z][\w.'-]+ (?:is|was) an? (?:[\w-]+ ){0,6}"
                     r"(?:journalist|engineer|writer|analyst|reporter|editor|contributor|correspondent|economist|author)")
-JUNK_RE = re.compile(r"Advertise Forum Jobs Subscribe|Grab a Seat at the Captain|Transparent daily view of US supply|"
+JUNK_RE = re.compile(r"Go back Decarbonisation Gas & LNG|Markets FX Credit Rates Commodities Economy|Menu Homepage Sector|Advertise Forum Jobs Subscribe|Grab a Seat at the Captain|Transparent daily view of US supply|"
                      r"Sign up for|Subscribe to our|newsletter|All rights reserved|Click here to|cookie", re.I)
 
 
