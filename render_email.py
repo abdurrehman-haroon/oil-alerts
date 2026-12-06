@@ -125,8 +125,7 @@ def price_card_values(data, now):
             v.update({f"{p}_funding_rate": "—", f"{p}_funding_rate_color": DIM,
                       f"{p}_funding_who": f'<span style="color:{DIM};">unavailable</span>'})
         elif r == 0:
-            why = "" if not closed else f'<br><span style="color:{DIM};font-weight:normal;">paused · market closed</span>'
-            v.update({f"{p}_funding_rate": "0.000%", f"{p}_funding_rate_color": GREY, f"{p}_funding_who": "Nobody pays" + why})
+            v.update({f"{p}_funding_rate": "0.000%", f"{p}_funding_rate_color": GREY, f"{p}_funding_who": "Nobody pays"})
         else:
             (pa, pc), (ra, rc) = (("Shorts", RED), ("Longs", GREEN)) if r < 0 else (("Longs", GREEN), ("Shorts", RED))
             v.update({f"{p}_funding_rate": signed(r * 100, 3) + "%", f"{p}_funding_rate_color": "#eaecef",
