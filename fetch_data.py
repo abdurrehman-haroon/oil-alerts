@@ -245,19 +245,21 @@ def funding_history():
 
 
 def positioning():
-    """Binance futures positioning per symbol (hourly buckets): who is long, how open interest moved, who is aggressing."""
+    """Binance futures positioning per symbol (hourly buckets): how much of the top traders' position size is long
+    (position-weighted, not account counts), how open interest moved, who is aggressing."""
     base = "https://www.binance.com/futures/data/"
     out, errors = {}, []
     for sym in ("CLUSDT", "BZUSDT"):
         try:
             q = f"?symbol={sym}&period=1h&limit=25"
-            ls = get_json(base + "globalLongShortAccountRatio" + q)
+            ls = get_json(base + "topLongShortPositionRatio" + q)
             oi = get_json(base + "openInterestHist" + q)
             tk = get_json(base + "takerlongshortRatio" + q)
             pct = lambda a, b: round((float(a) / float(b) - 1) * 100, 2) if float(b) else None
             buy, sell = sum(float(r["buyVol"]) for r in tk[-24:]), sum(float(r["sellVol"]) for r in tk[-24:])
             out[sym] = {
                 "as_of_utc": dt.datetime.fromtimestamp(ls[-1]["timestamp"] / 1000, UTC).isoformat(),
+                "basis": "top_trader_positions",  # long_pct / ratios weighted by position size
                 "long_pct": round(float(ls[-1]["longAccount"]) * 100, 1),
                 "long_short_ratio": float(ls[-1]["longShortRatio"]),
                 "long_short_ratio_24h_ago": float(ls[0]["longShortRatio"]),

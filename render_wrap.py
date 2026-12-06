@@ -69,7 +69,7 @@ SNIPPETS = {
     '''<tr><td colspan="{slots}" style="padding:14px 0 6px;white-space:nowrap;font:bold 10px Arial,sans-serif;color:#848e9c;letter-spacing:.5px;">% LONG <span style="font-weight:normal;color:#5e6673;">vs start</span> &nbsp;'''
     '''<span style="''' + MONO + '''color:#eaecef;">{long_start}% &rarr; {long_end}%</span></td></tr>'''
     '''<tr style="font-size:0;line-height:0;">{crowd_cols}</tr><tr>{axis_cells}</tr></table>'''
-    '''<div style="font:10px Arial,sans-serif;color:#5e6673;padding-top:6px;">Binance CL · hourly · times PKT · <span style="color:#b7bdc6;">▲</span> top story · <span style="color:#b7bdc6;">■</span> open / high / low / settle · one block = one story</div>''',
+    '''<div style="font:10px Arial,sans-serif;color:#5e6673;padding-top:6px;">Binance CL · hourly · % long by top-trader position size · times PKT · <span style="color:#b7bdc6;">▲</span> top story · <span style="color:#b7bdc6;">■</span> open / high / low / settle · one block = one story</div>''',
 # one column of an up/down panel, as ONE flat table: spacer, bar(s) up, 1px centre line, bar(s) down, spacer.
 # Heights add up to 2*half+1 so every column lines up. font-size/line-height 0 on the table keeps empty cells at their height.
 "COL": '''<td width="{w}%" style="padding-right:1px;"><table width="100%" cellpadding="0" cellspacing="0">{rows}</table></td>''',
@@ -187,7 +187,7 @@ def _at(rows, when):
 
 
 def since_story(hourly, when, sym="CLUSDT"):
-    ls, oi, tk = (_hrows(hourly, sym, n) for n in ("globalLongShortAccountRatio", "openInterestHist", "takerlongshortRatio"))
+    ls, oi, tk = (_hrows(hourly, sym, n) for n in ("topLongShortPositionRatio", "openInterestHist", "takerlongshortRatio"))
     a, o0 = _at(ls, when), _at(oi, when)
     hour = when.replace(minute=0, second=0, microsecond=0)
     return (float(a["longAccount"]) * 100 if a else None, float(ls[-1]["longAccount"]) * 100,
@@ -323,7 +323,7 @@ def render(data, hourly, standins=None):
         dn = sorted([x for x in sl if lean[x["sentiment"]] < 0], key=lambda x: x["sentiment"] == "Bearish")
         # up stack is listed nearest-the-line first: original drew top->bottom = reversed(up) with each block followed by its gap
         news_cols += col(blocks(up, True), blocks(dn, False), NH, NH_DN)
-    ls = _hrows(hourly, "CLUSDT", "globalLongShortAccountRatio")
+    ls = _hrows(hourly, "CLUSDT", "topLongShortPositionRatio")
     first, lastv = float(ls[0]["longAccount"]) * 100, float(ls[-1]["longAccount"]) * 100
     cvals = [(lambda r: None if r is None else float(r["longAccount"]) * 100 - first)(_at(ls, s0)) for s0, _ in bounds]
     shown = [v if v is not None and abs(v) > 0.05 else 0 for v in cvals]
@@ -456,7 +456,7 @@ THE DAY CHART (Binance CL only: prices.CL.binance; 24 hourly slots from its 15-m
                 bullish or neutral (Bullish/Slightly Bullish green shades, Neutral grey), down: Slightly Bearish/Bearish. One BLOCK per story,
                 colour = render_email.SENT[sentiment][2].
   {n_bull}/{n_neutral}/{n_bear} from sentiment_tally (Bullish+Slightly Bullish / Neutral / Slightly Bearish+Bearish).
-  {crowd_cols}  DIV_COL per slot, half=22: % accounts long (hourly globalLongShortAccountRatio.longAccount*100, latest reading at or before
+  {crowd_cols}  DIV_COL per slot, half=22: % of top-trader positions long (hourly topLongShortPositionRatio.longAccount*100, latest reading at or before
                 the slot) minus the day's first reading; BAR up green if > +0.05, down red if < -0.05; scaled to the largest change.
   {long_start}/{long_end} first and last hourly % long, 1dp.
   {axis_cells}  AXIS_CELL per slot: PKT hour like "3am" every 6th slot, else &nbsp; (runs of empty cells merged with colspan).
@@ -490,7 +490,7 @@ OTHER NEWS (OTHER_ROW, same rules as top stories, compact)
 DATA THE WRAP NEEDS THAT IT DOES NOT HAVE YET (parent session)
   1. story.published_utc: fetch_data.read_feed already reads pubDate; carry it into analysis.json stories and state.py's keep list.
   2. Hourly Binance positioning for CLUSDT (and BZUSDT if wanted): fetch_data.positioning() already pulls 25 hourly rows of
-     globalLongShortAccountRatio, openInterestHist and takerlongshortRatio; wrap_data should keep all rows (shape: sample-positioning-hourly.json).
+     topLongShortPositionRatio, openInterestHist and takerlongshortRatio; wrap_data should keep all rows (shape: sample-positioning-hourly.json).
   3. story.prices.cl_bn is already saved by state.py for new stories; migrated stories have none (the filler falls back to the series).
 """
 
@@ -505,7 +505,7 @@ def missing(data):
     if "CLUSDT" not in data.get("positioning", {}):
         out.append("positioning.CLUSDT")
     hourly = data.get("positioning_hourly", {}).get("CLUSDT", {})
-    for name in ("globalLongShortAccountRatio", "openInterestHist", "takerlongshortRatio"):
+    for name in ("topLongShortPositionRatio", "openInterestHist", "takerlongshortRatio"):
         if not hourly.get(name):
             out.append(f"positioning_hourly.CLUSDT.{name}")
     return out

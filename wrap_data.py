@@ -62,7 +62,7 @@ def positioning_hourly():
     """Raw hourly Binance rows (last 25h) for the wrap's crowd chart and the per-story 'since then' reads."""
     out, errors = {}, []
     for sym in ("CLUSDT", "BZUSDT"):
-        for name in ("globalLongShortAccountRatio", "openInterestHist", "takerlongshortRatio"):
+        for name in ("topLongShortPositionRatio", "openInterestHist", "takerlongshortRatio"):
             try:
                 out.setdefault(sym, {})[name] = fd.get_json(
                     f"https://www.binance.com/futures/data/{name}?symbol={sym}&period=1h&limit=25")
