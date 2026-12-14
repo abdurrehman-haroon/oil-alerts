@@ -201,8 +201,10 @@ def between(hourly, start, end, sym="CLUSDT"):
     lt = None if (a0 is None or same) else float(a0["longAccount"]) * 100
     ln = None if (a1 is None or same) else float(a1["longAccount"]) * 100
     mp = None if (o0 is None or o1 is None or o0["timestamp"] == o1["timestamp"]) else \
-        (float(o1["sumOpenInterestValue"]) / float(o0["sumOpenInterestValue"]) - 1) * 100
-    md = None if mp is None else float(o1["sumOpenInterestValue"]) - float(o0["sumOpenInterestValue"])
+        (float(o1["sumOpenInterest"]) / float(o0["sumOpenInterest"]) - 1) * 100
+    # dollars = contracts added or closed x the price at the end, so a price move alone never looks like money moving
+    md = None if mp is None else (float(o1["sumOpenInterest"]) - float(o0["sumOpenInterest"])) \
+        * float(o1["sumOpenInterestValue"]) / float(o1["sumOpenInterest"])
     hrs = [r for r in tk if _ts(r) < end and _ts(r) + dt.timedelta(hours=1) > start]
     sv = sum(float(r["sellVol"]) for r in hrs)
     fl = sum(float(r["buyVol"]) for r in hrs) / sv if sv else None
@@ -491,7 +493,7 @@ TIMELINE (TL_ROW: {time} PKT "1:03 PM", {pad} 8px moments / 10px stories, {rail}
                 {span_from} -> {span_to} = this story's time to the next top story's (the last one runs to the send time).
                 {traders_cells} = 3 TRADERS_CELL (CROWD | MONEY | FLOW) over that span, from CLUSDT hourly rows; see between():
                   CROWD   % long at the span's start -> end ("64.1→62.5%"): "Longs added" >+0.5 pts green, "Longs trimmed" <-0.5 red, else "Steady".
-                  MONEY   open-interest value change, unsigned "$4.0M (2.2%)", number green up / red down: >=+1% "Money in", <=-1% "Money out", else "Steady".
+                  MONEY   open contracts added or closed, in $ at the end price and in %, unsigned "$4.0M (2.2%)", number green up / red down: >=+1% "Money in", <=-1% "Money out", else "Steady".
                   FLOW    total buyVol / sellVol over every hour the span touches, 2dp: >1.02 "Buyers" green, <0.98 "Sellers" red, else "Even".
                   Both ends on the same hourly reading: CROWD and MONEY say "Same hour" / "no new reading".
                   Missing data: read "—" in #5e6673, number "—".

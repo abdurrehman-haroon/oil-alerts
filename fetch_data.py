@@ -264,8 +264,10 @@ def positioning():
                 "long_short_ratio": float(ls[-1]["longShortRatio"]),
                 "long_short_ratio_24h_ago": float(ls[0]["longShortRatio"]),
                 "oi_usd": round(float(oi[-1]["sumOpenInterestValue"])),
-                "oi_change_pct_1h": pct(oi[-1]["sumOpenInterestValue"], oi[-2]["sumOpenInterestValue"]),
-                "oi_change_pct_24h": pct(oi[-1]["sumOpenInterestValue"], oi[0]["sumOpenInterestValue"]),
+                "oi_contracts": round(float(oi[-1]["sumOpenInterest"])),
+                "oi_basis": "contracts",  # changes count contracts, so a price move alone never looks like money moving
+                "oi_change_pct_1h": pct(oi[-1]["sumOpenInterest"], oi[-2]["sumOpenInterest"]),
+                "oi_change_pct_24h": pct(oi[-1]["sumOpenInterest"], oi[0]["sumOpenInterest"]),
                 "taker_buy_sell_1h": float(tk[-1]["buySellRatio"]),
                 "taker_buy_sell_24h": round(buy / sell, 4) if sell else None,
             }
