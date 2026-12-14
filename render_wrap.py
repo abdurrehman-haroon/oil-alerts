@@ -103,6 +103,16 @@ SNIPPETS = {
     '''<span style="color:{crowd_color};white-space:nowrap;">{crowd_read}</span> <span style="color:#5e6673;font-weight:normal;">({long_was}%&rarr;{long_now}% long)</span> · '''
     '''<span style="color:{money_color};white-space:nowrap;">{money_read}</span> <span style="color:#5e6673;font-weight:normal;">(<span style="color:{money_num_color};">{money_usd}, {money_pct}%</span>)</span> · '''
     '''<span style="color:{flow_color};white-space:nowrap;">{flow_read}</span> <span style="color:#5e6673;font-weight:normal;">({flow})</span></div></div>''',
+# ---------------------------------------------------------------- BIGGER PICTURE card (optional market context)
+"CTX_CARD": '''<table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#1a1f25" style="background:#1a1f25;border-radius:6px;">{rows}</table>''',
+"CTX_ROW": '''<tr><td width="26%" valign="top" style="padding:10px 10px 9px 12px;{border}''' + LABEL + '''">{label}<br><span style="font-weight:normal;">{sub}</span></td>'''
+    '''<td valign="top" style="padding:8px 12px 9px 0;{border}font:11px/1.5 Arial,sans-serif;color:#848e9c;">{body}</td></tr>''',
+"CTX_HEAD": '''<div><b style="font-size:15px;color:#eaecef;">{value}</b> <b style="color:{color};">{read}</b></div>''',
+"CTX_MONTHS": '''<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="table-layout:fixed;"><tr>{cells}</tr></table>''',
+"CTX_MONTH": '''<td style="font:10px/1.5 Arial,sans-serif;color:#848e9c;">{month}<br><b style="font-size:13px;color:#f0b90b;">{price}</b></td>''',
+"CTX_BETS": '''<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font:11px/1.5 Arial,sans-serif;color:#848e9c;"><tr><td width="36%">&nbsp;</td>'''
+    '''<td width="32%"><b style="color:#0ecb81;">Rise</b></td><td width="32%"><b style="color:#f6465d;">Fall</b></td></tr>{rows}</table>''',
+"CTX_BET": '''<tr><td>{name}</td><td style="color:#eaecef;">{rise}</td><td style="color:#eaecef;">{fall}</td></tr>''',
 # ---------------------------------------------------------------- OTHER NEWS rows
 "OTHER_ROW": '''<tr><td width="64" valign="top" style="padding:10px 8px 10px 0;{border}"><div style="font:bold 11px Arial,sans-serif;color:#eaecef;white-space:nowrap;">{time}</div>{left_price}</td>'''
     '''<td valign="top" style="padding:8px 0 10px;{border}">'''
@@ -122,6 +132,7 @@ PAGE = (SHELL
         + '  <tr><td style="padding:20px 16px 4px;">{the_day_title}</td></tr>\n'
         + '  <tr><td style="padding:2px 16px 0;">{chart}</td></tr>\n'
         + '  <tr><td style="padding:14px 16px 10px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0">{timeline_rows}</table></td></tr>\n'
+        + "{context}"
         + '  <tr><td style="padding:20px 16px 4px;">{other_title}</td></tr>\n'
         + '  <tr><td style="padding:6px 16px 10px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0">{other_rows}</table></td></tr>\n'
         + R.FOOT_TEMPLATE.replace("{sources}", "{footer_sources}").replace("padding:14px 20px;", "padding:14px 16px;"))
@@ -219,6 +230,114 @@ def price_at(series, when):
 def slots_of(series, n=SLOTS):
     step = max(1, len(series) // n)
     return series[::-1][::step][::-1][-n:]
+
+
+# ============================================================== BIGGER PICTURE: optional market context
+def context_rows(ctx, today):
+    """[(label, small label, body html)] for each context part that has data; `today` = the wrap's New York date.
+    Short, for a reader new to oil: the meaning in bold, one or two facts, then a tag with the usual effect on the oil price.
+    One colour rule: green helps the oil price, red hurts it, grey neither; yellow is a price.
+    Anything missing is left out, so a source being down never stops the wrap."""
+    ctx, out = ctx or {}, []
+    COLOR = {1: GREEN, -1: RED, 0: "#eaecef"}
+    mon = lambda m: dt.date(int(m[:4]), int(m[5:7]), 1).strftime("%b")
+    day = lambda d: (lambda x: f"{x:%a} {x.day} {x:%b}")(dt.date.fromisoformat(d))
+    old = lambda x: f"<br>{day(x['as_of'])}" if x.get("as_of") and x["as_of"] != today.isoformat() else ""
+    line = lambda x: f"<div>{x}</div>"
+    bold = lambda x, c: f'<b style="color:{c};">{x}</b>'
+
+    def add(label, sub, body, d, text=""):
+        """d: +1 usually helps the oil price, -1 usually hurts it, 0 neither."""
+        _, bg, fg, _ = R.SENT["Bullish" if d > 0 else "Bearish" if d < 0 else "Neutral"]
+        words = text or ("▲ Usually helps oil price" if d > 0 else "▼ Usually hurts oil price" if d < 0 else "■ No clear effect on oil price")
+        out.append((label, sub, body + f'<div style="padding-top:4px;line-height:20px;">{R.tag(words, bg, fg)}</div>'))
+
+    # ---- price by delivery month: now, +1, +2, +6 and +11 months
+    c = ctx.get("curve") or {}
+    pts = c.get("points") or []
+    if pts:
+        y0, m0 = int(pts[0]["month"][:4]), int(pts[0]["month"][5:7])
+        ahead = {(int(x["month"][:4]) - y0) * 12 + int(x["month"][5:7]) - m0: x for x in pts}
+        body = S("CTX_MONTHS", cells="".join(S("CTX_MONTH", month=f"{mon(ahead[n]['month'])} &rsquo;{ahead[n]['month'][2:4]}", price=f"{ahead[n]['last']:.2f}")
+                                             for n in (0, 1, 2, 6, 11) if n in ahead))
+        gaps = [(mon(ahead[n]["month"]), round(pts[0]["last"] - ahead[n]["last"], 2)) for n in (1, 6) if n in ahead]
+        d = 0
+        if gaps:
+            v = gaps[0][1]
+            d = 1 if v >= 0.05 else -1 if v <= -0.05 else 0
+            body += f'<div style="padding-top:4px;">{bold(("Oil now costs about the same as later", "Oil now costs more than later", "Oil now costs less than later")[d], COLOR[d])}</div>'
+            body += line(f"{mon(pts[0]['month'])} is " + ", ".join(f"${abs(v):.2f} {'above' if v >= 0 else 'below'} {name}" for name, v in gaps))
+            body += line(("No sign of a shortage or too much oil", "Often a sign of short supply", "Often a sign of plenty of oil")[d])
+        add("PRICE BY<br>MONTH", "of delivery" + old(pts[0]), body, d)
+
+    # ---- refinery margin
+    m = ctx.get("margins") or {}
+    v, h = (m.get("now") or {}).get("crack_321"), m.get("history") or {}
+    if v is not None:
+        word = ""
+        if h.get("avg"):
+            gap = v / h["avg"] - 1
+            word = ("much less than usual" if gap <= -.2 else "less than usual" if gap <= -.05 else "much more than usual" if gap >= .2
+                    else "more than usual" if gap >= .05 else "about usual")
+        body = S("CTX_HEAD", value=f"${v:.2f}", read=word, color=COLOR[0]) + line("Fuel price minus crude price")
+        if h.get("avg"):
+            ago = f" · a month ago ${h['month_ago']:.2f}" if h.get("month_ago") is not None else ""
+            body += line(f"Usual ${h['avg']:.2f}{ago}")
+        add("REFINERY<br>EARNINGS", "per barrel" + old(m.get("petrol_gal") or {}), body, 0)
+
+    # ---- dollar
+    x = ctx.get("dollar") or {}
+    if x.get("last") is not None:
+        pc = x.get("change_pct")
+        d = 0 if pc is None or abs(pc) < 0.3 else -1 if pc > 0 else 1   # a stronger dollar usually weighs on oil
+        word = "" if pc is None else ("barely moved" if d == 0 else "stronger" if d < 0 else "weaker") + f" ({sg(pc)}%)"
+        add("US DOLLAR", "index" + old(x), S("CTX_HEAD", value=f"{x['last']:.2f}", read=word, color=COLOR[d]) + line("A strong dollar makes oil cost more abroad"), d)
+
+    # ---- expected swings (oil volatility index)
+    x = ctx.get("volatility") or {}
+    if x.get("last") is not None:
+        vol, pc, px = x["last"], x.get("change_pct"), (pts[0] if pts else {}).get("last")
+        swing = lambda n: vol / 100 * px / n ** .5   # yearly % swing -> dollars over 1/n of a year
+        word = "" if pc is None else ("Traders expect bigger swings" if pc >= 3 else "Traders expect smaller swings" if pc <= -3
+                                      else "Expected swings barely changed") + f" ({sg(pc)}%)"
+        body = line(bold(word, COLOR[0])) if word else ""
+        if px:
+            body += line(f"Likely {bold(f'${px - swing(12):.0f} to ${px + swing(12):.0f}', YELLOW)} over the next month")
+            body += line(f"About ±${swing(12):.2f} a month, ±${swing(252):.2f} a day")
+        else:
+            body += line(f"Volatility index {vol:.2f}")
+        add("EXPECTED<br>SWINGS", "volatility" + old(x), body, 0, "■ Could go up or down")
+
+    # ---- hedge funds (weekly)
+    f = ctx.get("cot") or {}
+    if f.get("is_new") and f.get("net") is not None:
+        n, was, h = f["net"], (f.get("prev") or {}).get("net"), f.get("history") or {}
+        d = (n > 0) - (n < 0)
+        body = line(bold(("Bets on a rise and a fall are even", "More bets on a rise than a fall", "More bets on a fall than a rise")[d], COLOR[d]))
+        pv, c4, ap = f.get("prev") or {}, f.get("change_4w") or {}, f.get("avg_price") or {}
+        pair = lambda a, b, fmt: None if a is None or b is None else (fmt(a), fmt(b))
+        count, move = (lambda x: f"{x:,}"), (lambda x: f"{x:+,}".replace("-", "\u2212"))
+        wk = {k: f[k] - pv[k] if pv.get(k) is not None else None for k in ("long", "short")}
+        rows = [("Bets", pair(f["long"], f["short"], count)), ("Funds", pair(f.get("traders_long"), f.get("traders_short"), count)),
+                ("In 1 week", pair(wk["long"], wk["short"], move)), ("In 4 weeks", pair(c4.get("long"), c4.get("short"), move)),
+                ("Avg price*", pair(ap.get("long"), ap.get("short"), lambda x: f"~${x:.0f}"))]
+        body += S("CTX_BETS", rows="".join(S("CTX_BET", name=a, rise=v[0], fall=v[1]) for a, v in rows if v))
+        low, high = h.get("low") is not None and n <= h["low"], h.get("high") is not None and n >= h["high"]
+        notes = [bold("Most negative in a year", RED)] if low else [bold("Most positive in a year", GREEN)] if high else []
+        if was is not None and (was > 0) - (was < 0) == -d != 0:
+            notes.append(f"was {'positive' if was > 0 else 'negative'}")
+        if notes:
+            body += line(" · ".join(notes))
+        # the side that grew most last week, the price it came in at, and the price now
+        k = max(("long", "short"), key=lambda k: wk[k] or 0)
+        if (wk[k] or 0) > 0 and f.get("week_price") is not None:
+            now_px = f", oil now {bold(format(pts[0]['last'], '.2f'), YELLOW)}" if pts else ""
+            body += line(f"New {'rise' if k == 'long' else 'fall'} bets near {bold(format(f['week_price'], '.2f'), YELLOW)}{now_px}")
+        if ap.get("long") is not None and ap.get("short") is not None:
+            body += '<div style="color:#5e6673;">*Our rough estimate, can be $10+ off</div>'
+        add("HEDGE<br>FUNDS", f"{day(f['report_date'])}<br>new every Fri", body, d,
+            ("■ Big investors are undecided", "▲ Big investors expect a rise", "▼ Big investors expect a fall")[d])
+    return out
 
 
 # ============================================================== filler
@@ -435,13 +554,25 @@ def render(data, hourly, standins=None):
                        sentiment_tag=st, impact_tag=it, link=E(x["link"], quote=True), headline=E(x["headline"]),
                        source=E(x["source"]), move=move_html(at_px)))
 
+    # ---- bigger picture (every part optional)
+    ctx = context_rows(data.get("context"), g.astimezone(dt.timezone(dt.timedelta(hours=-4))).date())
+    context, extra = "", ""
+    if ctx:
+        card = S("CTX_CARD", rows="".join(S("CTX_ROW", border="" if i == len(ctx) - 1 else LINE, label=a, sub=b_, body=c_)
+                                          for i, (a, b_, c_) in enumerate(ctx)))
+        context = ('  <tr><td style="padding:20px 16px 4px;">' + R.section_title("BIGGER PICTURE", f'<b style="color:{GREEN};">▲ helps</b> · <b style="color:{RED};">▼ hurts oil</b>')
+                   + '</td></tr>\n  <tr><td style="padding:10px 16px 10px;">' + card + "</td></tr>\n")
+        labels = {a for a, _, _ in ctx}
+        extra = (", Yahoo Finance" if labels - {"HEDGE<br>FUNDS"} else "") + (", CFTC" if "HEDGE<br>FUNDS" in labels else "")
+
     page = PAGE.format(
+        context=context,
         header=header, day_card=day_card,
         the_day_title=R.section_title("THE DAY", '<b style="color:#eaecef;">%d</b> top stories of %d' % (len(top), data["story_count"])),
         chart=chart, timeline_rows="".join(rows),
         other_title=R.section_title("OTHER NEWS", '<b style="color:#eaecef;">%d</b> more · in time order' % len(rest_all)),
         other_rows="".join(other) + (S("OTHER_MORE", n=hidden, stories="story" if hidden == 1 else "stories") if hidden else ""),
-        footer_sources=", ".join(sorted({x["source"] for x in top})) + ", Hyperliquid (traditional market), Binance")
+        footer_sources=", ".join(sorted({x["source"] for x in top})) + ", Hyperliquid (traditional market), Binance" + extra)
     return R.email_safe(page)
 
 
@@ -502,6 +633,18 @@ TIMELINE (TL_ROW: {time} PKT "1:03 PM", {pad} 8px moments / 10px stories, {rail}
                 {money_read} oi_change_pct_24h >=+2 "Fresh money in" / <=-2 "Money leaving" / "Steady money"; {money_usd}, {money_pct} unsigned, {money_num_color} green up / red down;
                 {flow_read} taker_buy_sell_24h: >1.10 "Buyers chased", >1.02 "Buyers edged ahead", >=0.98 "Balanced",
                 >=0.90 "Sellers edged ahead", else "Sellers hit bids"; {flow} 2dp.
+
+BIGGER PICTURE ({context}: section title + CTX_CARD between the timeline and OTHER NEWS; "" when no part has data). See context_rows().
+  Each item: meaning in bold, one or two facts, a tag with the usual effect on the oil price. Green helps, red hurts, grey neither, yellow = price.
+  The date shows under the label when as_of is not the wrap's New York date.
+  PRICE BY MONTH    curve.points: front month and the months 1, 2, 6 and 11 later. Gaps front - 1 later and front - 6 later come from the
+                    points (spread_1m / spread_5m are not used). 1-month gap >=+0.05 = costs more now, <=-0.05 = costs less now.
+  REFINERY EARNINGS margins.now.crack_321; margins.history (avg, month_ago) optional: words at 5% / 20% from the 1-year
+                    average. Always grey: 9 years of weekly data show no link to the later crude price.
+  US DOLLAR         "stronger" / "weaker" at +/-0.3%.
+  EXPECTED SWINGS   volatility% x front price / sqrt(12) for a month, / sqrt(252) for a day; bigger / smaller at +/-3%. Index alone if no curve.
+  HEDGE FUNDS       cot, only when is_new. Optional: cot.history, traders_long / traders_short, change_4w, week_price,
+                    avg_price (our estimate, see market_data.cot_prices()). Funds' real entry prices, targets and time frames are not published.
 
 OTHER NEWS (OTHER_ROW, same rules as top stories, compact)
   Every story by default (MAX_OTHER = None), in time order. If MAX_OTHER is set: the most important by impact (then newest); if more, OTHER_MORE "+{n} more

@@ -4,7 +4,7 @@
   python3 market_data.py          print the context as JSON (a quick check that every source answers)
 
 - context():  WTI price by delivery month, refinery margins, dollar index, oil volatility (Yahoo Finance's
-  unofficial feed, one call) and hedge-fund positions (CFTC, weekly). Every part is optional: one that fails is None plus an error line.
+  unofficial feed, two calls) and hedge-fund positions (CFTC, weekly). Every part is optional: one that fails is None plus an error line.
 - series_since(): every finished 15-minute bar and hourly Binance positioning reading after a given time.
 """
 import datetime as dt
@@ -51,6 +51,17 @@ def delivery_codes(today, n):
     return out
 
 
+def yahoo(symbols, span):
+    """Daily closes of many symbols in ONE call: {symbol: {New York date: price}}; today's is the latest price."""
+    req = urllib.request.Request(f"https://query1.finance.yahoo.com/v8/finance/spark?range={span}&interval=1d&symbols="
+                                 + urllib.parse.quote(",".join(symbols), safe=","), headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        data = json.loads(r.read().decode("utf-8"))
+    return {sym: {dt.datetime.fromtimestamp(t, NEW_YORK).date(): float(c)
+                  for t, c in zip(x.get("timestamp") or [], x.get("close") or []) if c is not None}
+            for sym, x in data.items() if isinstance(x, dict)}
+
+
 def quotes(now):
     """Every quote in ONE call (many calls get refused): {"CLF27": quote, ".DXY": quote, ".OVX": quote}.
     prev_close is the previous trading day's settlement; as_of is the trading day the last price belongs to."""
@@ -58,18 +69,10 @@ def quotes(now):
     names = {f"CL{c}.NYM": f"CL{c}" for c in codes}
     names.update({f"{r}{c}.NYM": f"{r}{c}" for r in ("RB", "HO") for c in codes[:2]})
     names.update({"DX-Y.NYB": ".DXY", "^OVX": ".OVX"})
-    req = urllib.request.Request("https://query1.finance.yahoo.com/v8/finance/spark?range=5d&interval=1d&symbols="
-                                 + urllib.parse.quote(",".join(names), safe=","), headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=20) as r:
-        data = json.loads(r.read().decode("utf-8"))
+    data = yahoo(names, "5d")
     out = {}
     for sym, name in names.items():
-        x = data.get(sym) or {}
-        days = {}   # New York date -> that day's latest price
-        for t, c in zip(x.get("timestamp") or [], x.get("close") or []):
-            if c is not None:
-                days[dt.datetime.fromtimestamp(t, NEW_YORK).date()] = float(c)
-        got = quote(name, sorted(days.items()), now)
+        got = quote(name, sorted(data.get(sym, {}).items()), now)
         if got:
             out[name] = got
     return out
@@ -141,19 +144,69 @@ def margins(q, front):
     return {"month": front["month"], "now": calc("last"), "prev": calc("prev_close"), "petrol_gal": rb, "diesel_gal": ho}
 
 
+def margin_history(px):
+    """One year of daily 3-2-1 margins from front-month closes: {avg, low, low_date, high, high_date, month_ago, days}."""
+    cl, rb, ho = (px.get(k) or {} for k in ("CL=F", "RB=F", "HO=F"))
+    start = max(cl) - dt.timedelta(days=365)
+    m = {d: (2 * rb[d] + ho[d]) * 14 - c for d, c in cl.items() if d > start and d in rb and d in ho}
+    if len(m) < 200:
+        raise ValueError(f"only {len(m)} days")
+    low, high, cut = min(m, key=m.get), max(m, key=m.get), max(m) - dt.timedelta(days=30)
+    return {"avg": round(sum(m.values()) / len(m), 2), "low": round(m[low], 2), "low_date": low.isoformat(),
+            "high": round(m[high], 2), "high_date": high.isoformat(),
+            "month_ago": round(m[max(d for d in m if d <= cut)], 2), "days": len(m)}
+
+
+COT_REPORTS = 157   # 3 years of weekly reports
+
+
 def cot():
-    """Managed money (hedge funds and similar) in NYMEX WTI futures. As of Tuesday, published Friday 3:30 PM New York."""
-    q = urllib.parse.urlencode({"cftc_contract_market_code": "067651", "$order": "report_date_as_yyyy_mm_dd DESC", "$limit": 2})
-    rows = fd.get_json("https://publicreporting.cftc.gov/resource/72hh-3qpy.json?" + q)
+    """Managed money (hedge funds and similar) in NYMEX WTI futures. As of Tuesday, published Friday 3:30 PM New York.
+    Returns (the report, all rows oldest first as [(date, long, short)])."""
+    q = urllib.parse.urlencode({"cftc_contract_market_code": "067651", "$order": "report_date_as_yyyy_mm_dd DESC", "$limit": COT_REPORTS})
+    raw = fd.get_json("https://publicreporting.cftc.gov/resource/72hh-3qpy.json?" + q)[::-1]
+    rows = [(dt.date.fromisoformat(r["report_date_as_yyyy_mm_dd"][:10]), int(r["m_money_positions_long_all"]),
+             int(r["m_money_positions_short_all"])) for r in raw]
 
-    def read(r):
-        lo, sh = int(r["m_money_positions_long_all"]), int(r["m_money_positions_short_all"])
-        return {"report_date": r["report_date_as_yyyy_mm_dd"][:10], "long": lo, "short": sh, "net": lo - sh,
-                "open_interest": int(r["open_interest_all"])}
+    def read(i):
+        d, lo, sh = rows[i]
+        return {"report_date": d.isoformat(), "long": lo, "short": sh, "net": lo - sh, "open_interest": int(raw[i]["open_interest_all"])}
 
-    now, prev = read(rows[0]), read(rows[1]) if len(rows) > 1 else None
-    return {**now, "market": rows[0].get("market_and_exchange_names"), "prev": prev,
-            "net_change": now["net"] - prev["net"] if prev else None}
+    now, prev = read(-1), read(-2) if len(rows) > 1 else None
+    out = {**now, "market": raw[-1].get("market_and_exchange_names"), "prev": prev,
+           "net_change": now["net"] - prev["net"] if prev else None}
+    traders = [raw[-1].get(f"traders_m_money_{k}_all") for k in ("long", "short")]
+    if None not in traders:
+        out["traders_long"], out["traders_short"] = map(int, traders)
+    if len(rows) >= 53:
+        year = [(lo - sh, d.isoformat()) for d, lo, sh in rows[-53:]]
+        (low, low_d), (high, high_d) = min(year), max(year)
+        out["history"] = {"reports": len(year), "low": low, "low_date": low_d, "high": high, "high_date": high_d}
+    if len(rows) >= 5:
+        out["change_4w"] = {"long": rows[-1][1] - rows[-5][1], "short": rows[-1][2] - rows[-5][2]}
+    return out, rows
+
+
+def cot_prices(rows, closes):
+    """week_price: average front-month close in the report week (Wednesday to Tuesday). avg_price: OUR ROUGH ESTIMATE of
+    what each side paid, not published by anyone: each week's increase is priced at that week's average, decreases come
+    off evenly. Other fair assumptions move it by $10 or more."""
+    def week(a, b):
+        v = [c for d, c in closes.items() if a < d <= b]
+        return sum(v) / len(v) if v else None
+
+    avg = {}
+    for i, side in ((1, "long"), (2, "short")):
+        p = week(rows[0][0] - dt.timedelta(days=7), rows[0][0])
+        if p is None:
+            raise ValueError("price history does not reach the first report")
+        for a, b in zip(rows, rows[1:]):
+            w = week(a[0], b[0])
+            if b[i] > a[i] and w:
+                p = (p * a[i] + w * (b[i] - a[i])) / b[i]
+        avg[side] = round(p, 2)
+    last = week(rows[-2][0], rows[-1][0])
+    return {"week_price": round(last, 2) if last else None, "avg_price": avg}
 
 
 def context(now=None):
@@ -177,6 +230,19 @@ def context(now=None):
     part("dollar", lambda: need(q or {}, ".DXY"))
     part("volatility", lambda: volatility(q, now))
     part("cot", cot)
+    rows = None
+    if out["cot"]:
+        out["cot"], rows = out["cot"]
+    # history behind the two blocks above: one more call, and losing it never loses the blocks themselves
+    part("price history", lambda: yahoo(["CL=F", "RB=F", "HO=F"], "5y"))
+    px = out.pop("price history")
+    if px:
+        for name, fn in (("margins", lambda: {"history": margin_history(px)}), ("cot", lambda: cot_prices(rows, px["CL=F"]))):
+            if out[name]:
+                try:
+                    out[name].update(fn())
+                except Exception as e:  # noqa: BLE001
+                    errors.append(f"{name} history: {e}")
     return out, errors
 
 
