@@ -18,7 +18,7 @@ PKT = dt.timezone(dt.timedelta(hours=5))
 GREEN, RED, GREY, DIM, YELLOW, AXIS = R.GREEN, R.RED, R.GREY, R.DIM, "#f0b90b", "#5e6673"
 SETTLE_UTC = (19, 30)          # NYMEX settle 2:30 PM New York = 19:30 UTC in winter (18:30 UTC under US daylight saving)
 SLOTS = 24                     # hourly columns over the 24-hour window (keeps the email under Gmail's ~102 KB clip)
-MAX_OTHER = 20                 # OTHER NEWS rows shown; the rest become one "+N more" line (busy days only)
+MAX_OTHER = None               # OTHER NEWS shows every story (user: fine if Gmail clips a busy day); a number caps it with a "+N more" line
 PRICE_HALF, CROWD_HALF = 36, 22  # px above/below the centre line
 BLOCK, BLOCK_GAP = 5, 1          # news block height / gap, px
 
@@ -91,7 +91,7 @@ SNIPPETS = {
     '''<div style="font:12px/1.5 Arial,sans-serif;color:#b7bdc6;padding-top:4px;"><b style="color:#eaecef;">Why:</b> {why}</div>'''
     '''<div style="font:11px/1.6 Arial,sans-serif;padding-top:4px;color:#848e9c;">{horizon_region} · <span style="color:#4ea1ff;font-weight:bold;white-space:nowrap;">{source} &rarr;</span></div>'''
     '''<div style="font:11px Arial,sans-serif;padding-top:2px;">{move}</div>'''
-    '''<div style="padding-top:6px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#12161a" style="background:#12161a;border-radius:4px;table-layout:fixed;"><tr>{traders_cells}</tr></table></div>''',
+    '''<div style="padding-top:6px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#12161a" style="background:#12161a;border-radius:4px;table-layout:fixed;"><tr><td colspan="3" style="padding:6px 8px 0;font:bold 10px Arial,sans-serif;color:#b7bdc6;white-space:nowrap;">{span_from} &rarr; {span_to}</td></tr><tr>{traders_cells}</tr></table></div>''',
 "MOVE": '''<span style="color:#848e9c;">CL since then</span> <b style="color:{color};">{move}</b>''',
 "MOVE_MISSING": '''<span style="color:#5e6673;">CL since: —</span>''',
 "TRADERS_CELL": '''<td width="33%" valign="top" style="padding:6px 6px 6px {pad_left};{divider}">'''
@@ -101,17 +101,15 @@ SNIPPETS = {
 "EOD_CONTENT": '''<div style="font:bold 11px Arial,sans-serif;color:#b7bdc6;letter-spacing:.5px;">BINANCE TRADERS BY END OF DAY</div>'''
     '''<div style="padding-top:6px;"><b style="font:bold 12px Arial,sans-serif;color:#eaecef;">CL</b><div style="font:bold 12px/1.6 Arial,sans-serif;">'''
     '''<span style="color:{crowd_color};white-space:nowrap;">{crowd_read}</span> <span style="color:#5e6673;font-weight:normal;">({long_was}%&rarr;{long_now}% long)</span> · '''
-    '''<span style="color:{money_color};white-space:nowrap;">{money_read}</span> <span style="color:#5e6673;font-weight:normal;">({money_pct}%)</span> · '''
+    '''<span style="color:{money_color};white-space:nowrap;">{money_read}</span> <span style="color:#5e6673;font-weight:normal;">(<span style="color:{money_num_color};">{money_usd}, {money_pct}%</span>)</span> · '''
     '''<span style="color:{flow_color};white-space:nowrap;">{flow_read}</span> <span style="color:#5e6673;font-weight:normal;">({flow})</span></div></div>''',
 # ---------------------------------------------------------------- OTHER NEWS rows
 "OTHER_ROW": '''<tr><td width="64" valign="top" style="padding:10px 8px 10px 0;{border}"><div style="font:bold 11px Arial,sans-serif;color:#eaecef;white-space:nowrap;">{time}</div>{left_price}</td>'''
     '''<td valign="top" style="padding:8px 0 10px;{border}">'''
     '''<div style="font:11px/22px Arial,sans-serif;white-space:nowrap;">{sentiment_tag}{impact_tag}</div>'''
     '''<div style="font:bold 13px Arial,sans-serif;line-height:1.35;"><a href="{link}" target="_blank" style="color:#eaecef;text-decoration:underline;text-decoration-color:#3c434d;">{headline}</a></div>'''
-    '''<div style="font:11px/1.6 Arial,sans-serif;padding-top:3px;color:#848e9c;"><span style="color:#4ea1ff;font-weight:bold;white-space:nowrap;">{source} &rarr;</span> · {move}</div>'''
-    '''<div style="font:11px/1.6 Arial,sans-serif;"><span style="color:#5e6673;">Since:</span> {since_words}</div></td></tr>''',
+    '''<div style="font:11px/1.6 Arial,sans-serif;padding-top:3px;color:#848e9c;"><span style="color:#4ea1ff;font-weight:bold;white-space:nowrap;">{source} &rarr;</span> · {move}</div></td></tr>''',
 "OTHER_MORE": '''<tr><td colspan="2" style="padding:10px 0 2px;font:11px Arial,sans-serif;color:#848e9c;border-top:1px solid #1e2329;">+ {n} more lower-impact {stories} today</td></tr>''',
-"WORD": '''<b style="color:{color};white-space:nowrap;">{word}</b>''',
 }
 
 SHELL = (R.HEAD.replace("<title>Oil Hourly Brief</title>", "<title>Oil Daily Wrap</title>")
@@ -186,13 +184,29 @@ def _at(rows, when):
     return hit[-1] if hit else None
 
 
-def since_story(hourly, when, sym="CLUSDT"):
+def usd(x):
+    """Dollar amount, short and unsigned ($4.0M, $850K): the colour shows in / out."""
+    a = abs(x)
+    v = f"${a / 1e9:.2f}B" if a >= 1e9 else f"${a / 1e6:.1f}M" if a >= 1e6 else f"${a / 1e3:.0f}K"
+    return v
+
+
+def between(hourly, start, end, sym="CLUSDT"):
+    """Binance CL traders from this story (start) to the next one (end), from hourly readings.
+    Crowd/money: latest reading at or before each end; same reading at both ends -> None (no new reading in between).
+    Flow: buy volume / sell volume over every hour the span touches."""
     ls, oi, tk = (_hrows(hourly, sym, n) for n in ("topLongShortPositionRatio", "openInterestHist", "takerlongshortRatio"))
-    a, o0 = _at(ls, when), _at(oi, when)
-    hour = when.replace(minute=0, second=0, microsecond=0)
-    return (float(a["longAccount"]) * 100 if a else None, float(ls[-1]["longAccount"]) * 100,
-            (float(oi[-1]["sumOpenInterestValue"]) / float(o0["sumOpenInterestValue"]) - 1) * 100 if o0 else None,
-            next((float(r["buySellRatio"]) for r in tk if _ts(r) == hour), None))
+    a0, a1, o0, o1 = _at(ls, start), _at(ls, end), _at(oi, start), _at(oi, end)
+    same = a0 is not None and a1 is not None and a0["timestamp"] == a1["timestamp"]
+    lt = None if (a0 is None or same) else float(a0["longAccount"]) * 100
+    ln = None if (a1 is None or same) else float(a1["longAccount"]) * 100
+    mp = None if (o0 is None or o1 is None or o0["timestamp"] == o1["timestamp"]) else \
+        (float(o1["sumOpenInterestValue"]) / float(o0["sumOpenInterestValue"]) - 1) * 100
+    md = None if mp is None else float(o1["sumOpenInterestValue"]) - float(o0["sumOpenInterestValue"])
+    hrs = [r for r in tk if _ts(r) < end and _ts(r) + dt.timedelta(hours=1) > start]
+    sv = sum(float(r["sellVol"]) for r in hrs)
+    fl = sum(float(r["buyVol"]) for r in hrs) / sv if sv else None
+    return lt, ln, mp, fl, same, md
 
 
 def price_at(series, when):
@@ -376,11 +390,15 @@ def render(data, hourly, standins=None):
                           content=S("MOMENT_CONTENT", color=col if col != GREY else "#b7bdc6", name=name)))
             continue
         at_px = (x.get("prices") or {}).get("cl_bn") or price_at(cs, when)
-        lt, ln, mp, fl = since_story(hourly, when)
-        c, m, f = since_reads(lt, ln, mp, fl)
-        tcells = [("CROWD", c, f"{lt:.1f}&rarr;{ln:.1f}%" if lt is not None else "—"),
-                  ("MONEY", m, f"{sg(mp, 1)}%" if mp is not None else "—"),
-                  ("FLOW 1H", f, f"{fl:.2f}" if fl is not None else "—")]
+        nxt = next((e[0] for e in events[k_ + 1:] if e[1] == "story"), None)
+        end = nxt or g
+        lt, ln, mp, fl, same, md = between(hourly, when, end)
+        c, m, f = since_reads(lt, ln if ln is not None else 0, mp, fl)
+        if same:  # both ends fall in the same hourly reading: Binance has nothing newer to compare
+            c = m = ("Same hour", GREY, "")
+        tcells = [("CROWD", c, f"{lt:.1f}&rarr;{ln:.1f}%" if lt is not None else ("no new reading" if same else "—")),
+                  ("MONEY", m, f'<span style="color:{up_down(md)};">{usd(abs(md))} ({abs(mp):.1f}%)</span>' if mp is not None else ("no new reading" if same else "—")),
+                  ("FLOW", f, f"{fl:.2f} buy/sell" if fl is not None else "—")]
         traders = "".join(S("TRADERS_CELL", pad_left="8px" if i == 0 else "6px", divider="" if i == 2 else "border-right:1px solid #2b3139;",
                             label=lab, color=r[1], read=r[0], number=num) for i, (lab, r, num) in enumerate(tcells))
         st, it = tags(x)
@@ -389,31 +407,31 @@ def render(data, hourly, standins=None):
                       dot=S("DOT", color=R.SENT[x["sentiment"]][2], shape="▲"),
                       content=S("STORY_CONTENT", sentiment_tag=st, impact_tag=it, link=E(x["link"], quote=True), headline=E(x["headline"]),
                                 why=E(x.get("why", "")), horizon_region=E(" · ".join(v for v in (x.get("horizon"), x.get("region")) if v)),
-                                source=E(x["source"]), move=move_html(at_px), traders_cells=traders)))
+                                source=E(x["source"]), move=move_html(at_px), traders_cells=traders,
+                                span_from=pkt(when), span_to=pkt(end))))
     q = Q["CLUSDT"]; was = q["long_short_ratio_24h_ago"] / (1 + q["long_short_ratio_24h_ago"]) * 100; pts_ = q["long_pct"] - was
     cw, cc = (("Longs added", GREEN) if pts_ > 0.5 else ("Longs trimmed", RED) if pts_ < -0.5 else ("Crowd unchanged", GREY))
     ow, oc = oi_read(q["oi_change_pct_24h"]); fw, fc = flow_read(q["taker_buy_sell_24h"])
     rows.append(S("TL_ROW", pad="10px", time=pkt(g), rail="", left_price="", dot=S("DOT", color="#eaecef", shape="●"),
                   content=S("EOD_CONTENT", crowd_color=cc, crowd_read=cw, long_was=f"{was:.0f}", long_now=f'{q["long_pct"]:.0f}',
-                            money_color=oc, money_read=ow, money_pct=sg(q["oi_change_pct_24h"]), flow_color=fc, flow_read=fw,
+                            money_color=oc, money_read=ow, money_pct=f'{abs(q["oi_change_pct_24h"]):.2f}', money_num_color=up_down(q["oi_change_pct_24h"]),
+                            money_usd=usd(abs(q["oi_usd"] - q["oi_usd"] / (1 + q["oi_change_pct_24h"] / 100))), flow_color=fc, flow_read=fw,
                             flow=f'{q["taker_buy_sell_24h"]:.2f}')))
 
     # ---- other news
     rest_all = [x for x in stories if (x["link"], x["sent_utc"]) not in top_keys]
     rank = {"High": 3, "Medium": 2, "Low": 1}
-    keep = sorted(rest_all, key=lambda x: (rank.get(x["impact"], 0), x["at"]), reverse=True)[:MAX_OTHER]  # most important first
+    keep = sorted(rest_all, key=lambda x: (rank.get(x["impact"], 0), x["at"]), reverse=True)[:MAX_OTHER]  # most important first (None = all)
     rest = sorted(keep, key=lambda x: x["at"])  # shown in time order
     hidden = len(rest_all) - len(rest)
     other = []
     for i, x in enumerate(rest):
         at_px = (x.get("prices") or {}).get("cl_bn") or price_at(cs, x["at"])
-        c, m, f = since_reads(*since_story(hourly, x["at"]))
         st, it = tags(x)
         other.append(S("OTHER_ROW", border="" if i == len(rest) - 1 else LINE, time=pkt(x["at"]),
                        left_price=S("LEFT_PRICE", color="#b7bdc6", price=f"{at_px:.2f}") if at_px is not None else "",
                        sentiment_tag=st, impact_tag=it, link=E(x["link"], quote=True), headline=E(x["headline"]),
-                       source=E(x["source"]), move=move_html(at_px),
-                       since_words=" · ".join(S("WORD", color=r[1], word=r[2]) for r in (c, m, f))))
+                       source=E(x["source"]), move=move_html(at_px)))
 
     page = PAGE.format(
         header=header, day_card=day_card,
@@ -470,22 +488,23 @@ TIMELINE (TL_ROW: {time} PKT "1:03 PM", {pad} 8px moments / 10px stories, {rail}
                 {dot} DOT ▲ sentiment colour; STORY_CONTENT: {sentiment_tag}/{impact_tag} = render_email.tag(); {link}; {headline}; {why};
                 {horizon_region} "Short-term · Middle East"; {source}; {move} = MOVE "CL since then" + signed(binance.close - cl_bn),
                 green/red/grey, or MOVE_MISSING "CL since: —" when cl_bn is missing.
-                {traders_cells} = 3 TRADERS_CELL (CROWD | MONEY | FLOW 1H), CLUSDT hourly rows:
-                  CROWD   % long at the story hour -> now ("64.1→62.5%"): "Longs added" >+0.5 pts green, "Longs trimmed" <-0.5 red, else "Steady".
-                  MONEY   open-interest value now vs at the story hour, % 1dp: >=+1 "Money in" green, <=-1 "Money out" red, else "Steady".
-                  FLOW 1H taker buySellRatio for the hour the story came out, 2dp: >1.02 "Buyers" green, <0.98 "Sellers" red, else "Even".
+                {span_from} -> {span_to} = this story's time to the next top story's (the last one runs to the send time).
+                {traders_cells} = 3 TRADERS_CELL (CROWD | MONEY | FLOW) over that span, from CLUSDT hourly rows; see between():
+                  CROWD   % long at the span's start -> end ("64.1→62.5%"): "Longs added" >+0.5 pts green, "Longs trimmed" <-0.5 red, else "Steady".
+                  MONEY   open-interest value change, unsigned "$4.0M (2.2%)", number green up / red down: >=+1% "Money in", <=-1% "Money out", else "Steady".
+                  FLOW    total buyVol / sellVol over every hour the span touches, 2dp: >1.02 "Buyers" green, <0.98 "Sellers" red, else "Even".
+                  Both ends on the same hourly reading: CROWD and MONEY say "Same hour" / "no new reading".
                   Missing data: read "—" in #5e6673, number "—".
   End of day:   last row, {time} = generated time, DOT ● white, EOD_CONTENT from positioning.CLUSDT:
                 {long_was} = ratio_24h_ago/(1+ratio_24h_ago)*100, {long_now} = long_pct (whole numbers); crowd read as CROWD above (vs yesterday);
-                {money_read} oi_change_pct_24h >=+2 "Fresh money in" / <=-2 "Money leaving" / "Steady money"; {money_pct} signed 2dp;
+                {money_read} oi_change_pct_24h >=+2 "Fresh money in" / <=-2 "Money leaving" / "Steady money"; {money_usd}, {money_pct} unsigned, {money_num_color} green up / red down;
                 {flow_read} taker_buy_sell_24h: >1.10 "Buyers chased", >1.02 "Buyers edged ahead", >=0.98 "Balanced",
                 >=0.90 "Sellers edged ahead", else "Sellers hit bids"; {flow} 2dp.
 
 OTHER NEWS (OTHER_ROW, same rules as top stories, compact)
-  At most MAX_OTHER (20) rows: the most important by impact (then newest), shown in time order; if more, OTHER_MORE "+{n} more
+  Every story by default (MAX_OTHER = None), in time order. If MAX_OTHER is set: the most important by impact (then newest); if more, OTHER_MORE "+{n} more
   lower-impact {stories} today" ({stories} = "story" when n is 1). The title count is the full number. Source names are plain blue text; only the headline is a link.
   {time} release time PKT · {left_price} Binance CL at release (grey) · tags · {headline} linked · {source} · {move} as above ·
-  {since_words} = three WORD items: "Longs ↑/↓/→", "Money ↑/↓/→", "Buyers/Sellers/Even" with the same thresholds and colours.
 
 DATA THE WRAP NEEDS THAT IT DOES NOT HAVE YET (parent session)
   1. story.published_utc: fetch_data.read_feed already reads pubDate; carry it into analysis.json stories and state.py's keep list.
