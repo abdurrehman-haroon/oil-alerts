@@ -9,12 +9,15 @@
   snapshots the briefs saved during the day
 - stories: every story the briefs sent in the window, with its metrics, the price when it was sent and how far
   CL has moved since; a sentiment and impact tally
+- context: WTI by delivery month, refinery margins, dollar index, oil volatility, CFTC fund positions (each may be
+  null); context.cot.is_new is true only in the first wrap after a new weekly report
 """
 import datetime as dt
 import json
 import sys
 
 import fetch_data as fd
+import market_data
 import state
 
 UTC = dt.timezone.utc
@@ -78,6 +81,7 @@ def main():
     pos, e2 = fd.positioning()
     live, e3 = fd.prices()
     hourly, e4 = positioning_hourly()
+    context, e5 = market_data.context(now)
     try:
         state.fetch()
         stories = state.stories_since(start)
@@ -86,6 +90,9 @@ def main():
     except Exception as e:  # noqa: BLE001
         stories, snaps = [], []
         errors.append(f"history: {e}")
+    if context.get("cot"):
+        seen = state.last_cot_date(now)
+        context["cot"]["is_new"] = context["cot"]["report_date"] != seen if seen else now.weekday() == 0
     cl_now = state.price_fields(live).get("cl_tm")
     for s in stories:
         at = (s.get("prices") or {}).get("cl_tm")
@@ -97,9 +104,10 @@ def main():
                "generated_pkt": now.astimezone(PKT).strftime("%a, %d %b %Y · %I:%M %p PKT"),
                "window_start_utc": start.isoformat(),
                "prices": prices, "live": live, "positioning": pos, "positioning_hourly": hourly, "snapshots": snaps,
+               "context": context,
                "stories": sorted(stories, key=lambda s: s["sent_utc"]), "top_stories": top,
                "sentiment_tally": tally, "story_count": len(stories),
-               "errors": errors + e2 + e3 + e4}, sys.stdout, ensure_ascii=False, indent=1)
+               "errors": errors + e2 + e3 + e4 + e5}, sys.stdout, ensure_ascii=False, indent=1)
 
 
 if __name__ == "__main__":

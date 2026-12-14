@@ -113,7 +113,8 @@ def prices():
         start = int((now - dt.timedelta(minutes=61)).timestamp() * 1000)
         for coin, key in (("xyz:CL", "CL"), ("xyz:BRENTOIL", "BRENT")):
             ex = {"source": "Hyperliquid", "symbol": coin, "last": oracle[coin]["oraclePx"],
-                  "prev_day": oracle[coin].get("prevDayPx"), "market_open": futures_open(now)}
+                  "prev_day": oracle[coin].get("prevDayPx"), "market_open": futures_open(now),
+                  "oi_contracts": oracle[coin].get("openInterest"), "volume_usd_24h": oracle[coin].get("dayNtlVlm")}
             try:
                 bars = post_json("https://api.hyperliquid.xyz/info", {"type": "candleSnapshot", "req": {
                     "coin": coin, "interval": "1m", "startTime": start, "endTime": int(now.timestamp() * 1000)}})
@@ -133,7 +134,7 @@ def prices():
                 "symbol": sym, "last": t["lastPrice"],
                 "change_1h": round(float(t["lastPrice"]) - float(k[0][4]), 2),
                 "change_24h": t["priceChange"],
-                "change_pct_24h": t["priceChangePercent"], "funding_rate": p["lastFundingRate"],
+                "change_pct_24h": t["priceChangePercent"], "volume_usd_24h": t["quoteVolume"], "funding_rate": p["lastFundingRate"],
                 "next_funding_ms": p["nextFundingTime"], "mark": p["markPrice"], "index": p["indexPrice"]}
         except Exception as e:  # noqa: BLE001
             errors.append(f"Binance {sym}: {e}")

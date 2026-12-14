@@ -10,6 +10,8 @@ root. Never change `render_wrap.py`, `render_email.py` or any file in the reposi
 python3 wrap_data.py > /tmp/wrap.json
 ```
 
+`context` (delivery months, refinery margins, dollar, volatility, CFTC) is optional: an error there never stops the wrap.
+
 ## 2. Render
 
 ```bash
@@ -34,7 +36,8 @@ to send; report the error.
 
 ## 4. Save the day
 
-After a successful send, append the day's numbers (prices, settle, positioning, sentiment, top stories) to the history:
+After a successful send, append the day's numbers (prices, settle, positioning, market context, sentiment, top
+stories), the 15-minute bars and the hourly positioning to the history:
 
 ```bash
 python3 state.py save-wrap /tmp/wrap.json

@@ -121,6 +121,12 @@ def build_lines(analysis, data, now):
                                 "bz_bn_change_pct_24h": num(bn["BRENT"].get("change_pct_24h"))},
                     "funding": {"CL": _px(prices, "CL", "binance", "funding_rate"),
                                 "BRENT": _px(prices, "BRENT", "binance", "funding_rate")},
+                    "activity": {"cl_tm_volume_usd_24h": num(ex["CL"].get("volume_usd_24h")),
+                                 "cl_bn_volume_usd_24h": num(bn["CL"].get("volume_usd_24h")),
+                                 "bz_tm_volume_usd_24h": num(ex["BRENT"].get("volume_usd_24h")),
+                                 "bz_bn_volume_usd_24h": num(bn["BRENT"].get("volume_usd_24h")),
+                                 "cl_tm_oi_contracts": num(ex["CL"].get("oi_contracts")),
+                                 "bz_tm_oi_contracts": num(ex["BRENT"].get("oi_contracts"))},
                     "positioning": data.get("positioning", {}),
                     "calendar": [{k: e.get(k) for k in ("time_utc", "country", "title", "impact", "forecast", "previous")}
                                  for e in data.get("calendar_next_24h", [])],
@@ -234,6 +240,36 @@ def save(analysis_path, data_path=None):
 SETTLE_UTC = (19, 30)  # NYMEX 2:30 PM New York; 18:30 UTC under US daylight saving
 
 
+def recent_lines(kind, now):
+    """This month's and last month's rows of one history file, oldest first."""
+    last_month = now.replace(day=1) - dt.timedelta(days=1)
+    return read_lines(month_path(kind, last_month)) + read_lines(month_path(kind, now))
+
+
+def last_cot_date(now):
+    """Report date of the last CFTC report already in a saved wrap, or None."""
+    dates = [r["context"]["cot"]["report_date"] for r in recent_lines("daily", now) if (r.get("context") or {}).get("cot")]
+    return dates[-1] if dates else None
+
+
+def series_files(now):
+    """New 15-minute bars and hourly positioning since the last saved row, up to 14 days back, so weekends and missed
+    wraps fill themselves in. {path: rows}, each row in the file of its own month."""
+    import market_data as md  # same folder
+    files = {}
+    for kind, collect in (("bars_15m", md.bars_since), ("positioning_1h", md.positioning_since)):
+        try:
+            saved = recent_lines(kind, now)
+            start = now - md.MAX_BACK
+            if saved:
+                start = max(start, dt.datetime.fromisoformat(saved[-1]["time_utc"]))
+            for r in collect(start, now):
+                files.setdefault(month_path(kind, dt.datetime.fromisoformat(r["time_utc"])), []).append(r)
+        except Exception as e:  # noqa: BLE001  (the daily row is saved either way; the next wrap catches up)
+            print(f"{kind} skipped: {e}")
+    return files
+
+
 def save_wrap(wrap_path):
     w = json.load(open(wrap_path, encoding="utf-8"))
     now = dt.datetime.fromisoformat(w["generated_utc"])
@@ -254,12 +290,15 @@ def save_wrap(wrap_path):
     row = {"date_utc": now.date().isoformat(), "generated_utc": w["generated_utc"], "window_start_utc": w.get("window_start_utc"),
            "prices": prices, "settle_utc": settle.isoformat(), "positioning": w.get("positioning", {}),
            "funding": {k: _px(w.get("live", {}), k, "binance", "funding_rate") for k in ("CL", "BRENT")},
+           "context": w.get("context"),
            "story_count": w.get("story_count"), "sentiment_tally": w.get("sentiment_tally"),
            "top_stories": [{k: s.get(k) for k in ("headline", "link", "source", "sentiment", "impact", "sent_utc")}
                            for s in w.get("top_stories", [])],
            "errors": w.get("errors", [])}
-    commit_and_push({month_path("daily", now): [row]}, f"data: daily wrap {now:%Y-%m-%d}")
-    print(f"saved daily row for {row['date_utc']} to {BRANCH}")
+    fetch()
+    series = series_files(now)
+    commit_and_push({month_path("daily", now): [row], **series}, f"data: daily wrap {now:%Y-%m-%d}")
+    print(f"saved daily row for {row['date_utc']} and {sum(map(len, series.values()))} series rows to {BRANCH}")
 
 
 if __name__ == "__main__":
