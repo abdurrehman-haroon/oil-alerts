@@ -3,54 +3,98 @@
 
   python3 market_data.py          print the context as JSON (a quick check that every source answers)
 
-- context():  WTI price by delivery month, refinery margins, dollar index, oil volatility (CNBC's quote
-  page, one call) and hedge-fund positions (CFTC, weekly). Every part is optional: one that fails is None plus an error line.
+- context():  WTI price by delivery month, refinery margins, dollar index, oil volatility (Yahoo Finance's
+  unofficial feed, one call) and hedge-fund positions (CFTC, weekly). Every part is optional: one that fails is None plus an error line.
 - series_since(): every finished 15-minute bar and hourly Binance positioning reading after a given time.
 """
 import datetime as dt
 import json
 import re
 import urllib.parse
+import urllib.request
 
 import fetch_data as fd
 
 UTC = dt.timezone.utc
 MONTH_CODES = "FGHJKMNQUVXZ"   # January .. December futures month letters
 CURVE_MONTHS = 12
-STALE = dt.timedelta(hours=96)   # a long weekend; older than this means the quote is dead
+STALE = dt.timedelta(days=4)   # a long weekend; older than this means the quote is dead
+NEW_YORK = dt.timezone(dt.timedelta(hours=-4))   # daily bars start at New York midnight (04:00 or 05:00 UTC): -4 gives the right date in both
 BAR = dt.timedelta(minutes=15)
 HOUR = dt.timedelta(hours=1)
 MAX_BACK = dt.timedelta(days=14)   # 15-minute bars fit one Binance call (1500) this far back
 BARS = (("cl_tm", "xyz:CL", None), ("cl_bn", None, "CLUSDT"), ("bz_tm", "xyz:BRENTOIL", None), ("bz_bn", None, "BZUSDT"))
 
 
-# ---------------------------------------------------------------- CNBC quotes
-def quotes(now):
-    """Every quote in one call: {symbol: quote}. Futures are keyed by contract (CLF27); prev_close is the last settlement."""
-    syms = [f"@CL.{i}" for i in range(1, CURVE_MONTHS + 1)] + ["@RB.1", "@RB.2", "@RB.3", "@HO.1", "@HO.2", "@HO.3", ".DXY", ".OVX"]
-    d = fd.get_json("https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols="
-                    + urllib.parse.quote("|".join(syms)) + "&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json")
-    num = lambda x: float(str(x).replace(",", "")) if x not in (None, "") else None
-    out = {}
-    for q in d["FormattedQuoteResult"]["FormattedQuote"]:
-        try:
-            last, prev = num(q["last"]), num(q.get("previous_day_closing"))
-            t = q["last_time"]
-            if len(t) == 10:   # only a date: that day's close (21:00 UTC)
-                t += "T21:00:00+0000"
-            at = dt.datetime.fromisoformat(re.sub(r"([+-]\d\d)(\d\d)$", r"\1:\2", t)).astimezone(UTC)
-        except (KeyError, ValueError, TypeError):
-            continue
-        expired = q.get("expiration_date") and q["expiration_date"] < now.date().isoformat()
-        if last is None or expired or now - at > STALE:   # an old price must never be shown as today's
-            continue
-        key = q["symbol"] if q["symbol"].startswith(".") else q.get("altSymbol")
-        out[key] = {"symbol": key, "last": last, "time_utc": at.isoformat(), "prev_close": prev,
-                    "change": round(last - prev, 4) if prev is not None else None,
-                    "change_pct": round((last / prev - 1) * 100, 2) if prev else None,
-                    "volume": num(q.get("volume")), "open_interest": num(q.get("open_interest")),
-                    "expires": q.get("expiration_date")}
+# ---------------------------------------------------------------- quotes
+def wti_expiry(year, month):
+    """Last trading day of the WTI contract for a delivery month: 3 business days before the 25th of the month before
+    (counted from the last weekday on or before the 25th). Holidays can make it a day or two earlier; curve() copes."""
+    y, m = (year - 1, 12) if month == 1 else (year, month - 1)
+    d = dt.date(y, m, 25)
+    while d.weekday() >= 5:
+        d -= dt.timedelta(days=1)
+    left = 3
+    while left:
+        d -= dt.timedelta(days=1)
+        left -= d.weekday() < 5
+    return d
+
+
+def delivery_codes(today, n):
+    """Codes of the next n WTI delivery months still trading: ['F27', 'G27', ...]."""
+    y, m, out = today.year, today.month, []
+    while len(out) < n:
+        if wti_expiry(y, m) >= today:
+            out.append(f"{MONTH_CODES[m - 1]}{y % 100:02d}")
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
     return out
+
+
+def quotes(now):
+    """Every quote in ONE call (many calls get refused): {"CLF27": quote, ".DXY": quote, ".OVX": quote}.
+    prev_close is the previous trading day's settlement; as_of is the trading day the last price belongs to."""
+    codes = delivery_codes(now.date(), CURVE_MONTHS + 1)   # one spare, in case the first has just expired
+    names = {f"CL{c}.NYM": f"CL{c}" for c in codes}
+    names.update({f"{r}{c}.NYM": f"{r}{c}" for r in ("RB", "HO") for c in codes[:2]})
+    names.update({"DX-Y.NYB": ".DXY", "^OVX": ".OVX"})
+    req = urllib.request.Request("https://query1.finance.yahoo.com/v8/finance/spark?range=5d&interval=1d&symbols="
+                                 + urllib.parse.quote(",".join(names), safe=","), headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        data = json.loads(r.read().decode("utf-8"))
+    out = {}
+    for sym, name in names.items():
+        x = data.get(sym) or {}
+        days = {}   # New York date -> that day's latest price
+        for t, c in zip(x.get("timestamp") or [], x.get("close") or []):
+            if c is not None:
+                days[dt.datetime.fromtimestamp(t, NEW_YORK).date()] = float(c)
+        got = quote(name, sorted(days.items()), now)
+        if got:
+            out[name] = got
+    return out
+
+
+def quote(name, days, now):
+    """days: [(date, price)] oldest first. None when the newest is too old to show as current."""
+    if not days or now.date() - days[-1][0] > STALE:
+        return None
+    (day, last), prev = days[-1], days[-2][1] if len(days) > 1 else None
+    return {"symbol": name, "last": round(last, 4), "as_of": day.isoformat(),
+            "prev_close": round(prev, 4) if prev is not None else None,
+            "change": round(last - prev, 4) if prev is not None else None,
+            "change_pct": round((last / prev - 1) * 100, 2) if prev else None}
+
+
+def volatility(q, now):
+    """Cboe oil volatility index; Cboe's own daily file (closes only) when the quote is missing."""
+    if q and ".OVX" in q:
+        return q[".OVX"]
+    rows = [r.split(",") for r in fd.get("https://cdn.cboe.com/api/global/us_indices/daily_prices/OVX_History.csv").split()[-2:]]
+    got = quote(".OVX", [(dt.datetime.strptime(d, "%m/%d/%Y").date(), float(v)) for d, v in rows], now)
+    if not got:
+        raise ValueError("no fresh volatility reading")
+    return got
 
 
 def need(q, key):
@@ -65,7 +109,8 @@ def curve(q):
         m = re.fullmatch(rf"CL([{MONTH_CODES}])(\d\d)", key or "")
         if m:
             pts.append({"month": f"20{m[2]}-{MONTH_CODES.index(m[1]) + 1:02d}", **x})
-    pts.sort(key=lambda p: p["month"])
+    newest = max((p["as_of"] for p in pts), default=None)   # an expired month stops at an older day: drop it
+    pts = sorted((p for p in pts if p["as_of"] == newest), key=lambda p: p["month"])[:CURVE_MONTHS]
     if len(pts) < 2:
         raise ValueError("fewer than 2 delivery months")
     first, by = pts[0], {p["month"]: p for p in pts}
@@ -124,13 +169,13 @@ def context(now=None):
 
     part("quotes", lambda: quotes(now))
     q = out.pop("quotes")
-    if q is None:
-        out.update(curve=None, margins=None, dollar=None, volatility=None)
+    part("curve", lambda: curve(q or {}))
+    if out["curve"]:
+        part("margins", lambda: margins(q, out["curve"]["points"][0]))
     else:
-        part("curve", lambda: curve(q))
-        part("margins", lambda: margins(q, (out["curve"] or {"points": [{"symbol": "CL (no curve)"}]})["points"][0]))
-        part("dollar", lambda: need(q, ".DXY"))
-        part("volatility", lambda: need(q, ".OVX"))
+        out["margins"] = None
+    part("dollar", lambda: need(q or {}, ".DXY"))
+    part("volatility", lambda: volatility(q, now))
     part("cot", cot)
     return out, errors
 
